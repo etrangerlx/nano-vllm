@@ -56,6 +56,9 @@ class BlockManager:
         self.free_block_ids.append(block_id)
 
     def can_allocate(self, seq: Sequence) -> int:
+        if seq.mm_inputs is not None:
+            # 多模态序列的图像占位 token 在不同图片下完全相同，不能做前缀缓存复用
+            return 0
         h = -1
         num_cached_blocks = 0
         num_new_blocks = seq.num_blocks
@@ -108,6 +111,8 @@ class BlockManager:
             seq.block_table.append(self._allocate_block())
 
     def hash_blocks(self, seq: Sequence):
+        if seq.mm_inputs is not None:
+            return
         start = seq.num_cached_tokens // self.block_size
         end = (seq.num_cached_tokens + seq.num_scheduled_tokens) // self.block_size
         if start == end: return

@@ -29,6 +29,13 @@ class Sequence:
         self.temperature = sampling_params.temperature
         self.max_tokens = sampling_params.max_tokens
         self.ignore_eos = sampling_params.ignore_eos
+        # 多模态（Qwen3-VL）相关字段
+        self.mm_inputs = None
+        self.position_ids = None
+        self.rope_delta = 0
+        self.visual_pos_mask = None
+        self.image_embeds = None
+        self.deepstack_embeds = None
 
     def __len__(self):
         return self.num_tokens
