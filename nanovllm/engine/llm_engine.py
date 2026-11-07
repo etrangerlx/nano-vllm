@@ -62,25 +62,27 @@ class LLMEngine:
                     [token_id == hf_config.image_token_id for token_id in prompt], dtype=torch.bool
                 )
         self.scheduler.add(seq)
+        return seq
 
     def step(self):
         seqs, is_prefill = self.scheduler.schedule()
         token_ids = self.model_runner.call("run", seqs, is_prefill)
         self.scheduler.postprocess(seqs, token_ids, is_prefill)
-        return token_ids, is_prefill
+        return seqs, token_ids, is_prefill
 
     def is_finished(self):
         return self.scheduler.is_finished()
 
-    def _generate_loop(self, num_seqs: int) -> list[list[int]]:
-        outputs = {i: [] for i in range(num_seqs)}
+    def _generate_loop(self, seqs: list[Sequence]) -> list[list[int]]:
+        order = [seq.seq_id for seq in seqs]
+        outputs = {seq_id: [] for seq_id in order}
         while not self.is_finished():
-            output, is_prefill = self.step()
-            for id, token_id in enumerate(output):
-                outputs[id].append(token_id)
-                if id == 0:
+            step_seqs, token_ids, is_prefill = self.step()
+            for seq, token_id in zip(step_seqs, token_ids):
+                outputs[seq.seq_id].append(token_id)
+                if seq.seq_id == order[0]:
                     print(self.tokenizer.decode(token_id), end="", flush=True)
-        return [outputs[seq_id] for seq_id in sorted(outputs.keys())]
+        return [outputs[seq_id] for seq_id in order]
 
     def generate(
         self,
@@ -90,9 +92,8 @@ class LLMEngine:
     ) -> list[str]:
         if not isinstance(sampling_params, list):
             sampling_params = [sampling_params] * len(prompts)
-        for prompt, sp in zip(prompts, sampling_params):
-            self.add_request(prompt, sp)
-        outputs = self._generate_loop(len(prompts))
+        seqs = [self.add_request(prompt, sp) for prompt, sp in zip(prompts, sampling_params)]
+        outputs = self._generate_loop(seqs)
         outputs = [{"text": self.tokenizer.decode(token_ids), "token_ids": token_ids} for token_ids in outputs]
         return outputs
 
@@ -125,10 +126,11 @@ class LLMEngine:
             conversations = [conversations]
         if not isinstance(sampling_params, list):
             sampling_params = [sampling_params] * len(conversations)
+        seqs = []
         for conversation, sp in zip(conversations, sampling_params):
             prompt, mm_inputs = self._prepare_vl_inputs(conversation)
-            self.add_request(prompt, sp, mm_inputs=mm_inputs)
-        outputs = self._generate_loop(len(conversations))
+            seqs.append(self.add_request(prompt, sp, mm_inputs=mm_inputs))
+        outputs = self._generate_loop(seqs)
         return [
             {"text": self.tokenizer.decode(token_ids, skip_special_tokens=True), "token_ids": token_ids}
             for token_ids in outputs

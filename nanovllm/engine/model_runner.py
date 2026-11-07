@@ -5,6 +5,7 @@ from multiprocessing.shared_memory import SharedMemory
 
 from nanovllm.config import Config
 from nanovllm.engine.sequence import Sequence
+from nanovllm.models.llama import LlamaForCausalLM
 from nanovllm.models.qwen2 import Qwen2ForCausalLM
 from nanovllm.models.qwen3 import Qwen3ForCausalLM
 from nanovllm.models.qwen3_vl import Qwen3VLForConditionalGeneration
@@ -14,6 +15,8 @@ from nanovllm.utils.loader import load_model
 
 
 def build_model(hf_config):
+    if hf_config.model_type == "llama":
+        return LlamaForCausalLM(hf_config)
     if hf_config.model_type == "qwen2":
         return Qwen2ForCausalLM(hf_config)
     if hf_config.model_type == "qwen3":
