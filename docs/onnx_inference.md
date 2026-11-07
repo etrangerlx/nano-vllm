@@ -51,6 +51,81 @@ model.onnx
 查看模型实际落在哪些 EP 上：`sess.get_providers()`；
 每个算子的归属可在 SessionOptions 中开 profiling 或 verbose 日志观察。
 
+### 2.1 算子分配：节点是怎么被分给各个 EP 的
+
+每个 EP 在注册时提供一张 **kernel 注册表**，匹配条件包括：
+算子类型 + domain + opset 版本区间 + **输入 dtype**。分配按 `providers`
+列表的优先级从高到低进行，但两类 EP 的机制不同：
+
+- **Kernel-based EP**（CPU、CUDA）：ORT 按拓扑序**逐节点**查询注册表，
+  节点分给优先级最高的、有匹配 kernel 的 EP；
+- **Compiling EP**（TensorRT、OpenVINO、QNN 等）：ORT 调用其
+  `GetCapability()` 接口，EP 返回自己能整体接管的**子图集合**，
+  这些子图被整体交给 EP 编译成单个"融合节点"执行。
+
+任何节点在所有非 CPU EP 上都找不到 kernel 时，由 CPU EP 兜底——CPU EP
+的算子覆盖最全，所以表现为"回退 CPU"；若连 CPU 都不支持（如 dtype 无人
+实现）则加载即报错。
+
+### 2.2 图切分：分配结果如何影响执行
+
+节点归属确定后，图被切成若干**同 EP 连续分区**。执行按拓扑序依次跑各
+分区，分区边界处的中间张量必须跨设备搬运：
+
+```
+[CUDA 分区] → (D2H memcpy) → [CPU 分区] → (H2D memcpy) → [CUDA 分区] → ...
+```
+
+- 每次切换带来一次同步 + host↔device 拷贝，延迟 µs~ms 级；
+- 大模型 prefill 一次执行，几十次切换尚可容忍；但 **decode 每生成
+  一个 token 就完整跑一遍图**，分区越多，每步的固定开销越大——这是
+  小模型用 ORT-GPU 推理时常见的性能杀手；
+- 切分数量取决于"回退算子"的分布：零星散布的 CPU 算子会把图切得很碎。
+
+常见的 CUDA EP 回退原因：
+
+| 原因 | 典型表现 |
+|---|---|
+| dtype 不支持 | int64 的 Shape/Gather/Unsqueeze 等 shape 计算算子大量回退 |
+| 算子无 CUDA kernel | 冷门或新算子、某些控制流算子 |
+| opset 版本超范围 | EP 尚未跟上导出所用的 opset |
+| bf16 覆盖差 | bf16 图回退远多于 fp16/fp32，建议导出前转 dtype |
+
+### 2.3 如何观察和控制切分
+
+观察手段：
+
+```python
+so = ort.SessionOptions()
+so.log_severity_level = 0                 # verbose：逐节点打印 provider 归属与分区
+so.optimized_model_filepath = "opt.onnx"  # dump 优化+分配后的图，节点带 provider 属性
+so.enable_profiling = True                # run 后 sess.end_profiling() 得 json，可见 memcpy 次数
+sess = ort.InferenceSession("model.onnx", so, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+```
+
+控制手段：
+
+```python
+# 禁止 CPU 回退：有不支持的算子直接报错，用于暴露隐性回退
+sess.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+# TensorRT 等 compiling EP 可在 provider_options 中调节切分粒度
+# 如 ("TensorrtExecutionProvider", {"trt_max_partition_iterations": ...})
+```
+
+导出侧的减少回退手段：统一权重与激活 dtype（fp16/fp32）、选择各 EP 都
+支持的 opset、用 `optimum-cli --optimize O2` 让融合先发生（融合算子通常
+有 CUDA kernel，可减少碎算子数量）。
+
+### 2.4 本次 Qwen3-0.6B 的实际情况
+
+当前环境安装的是 CPU 版 `onnxruntime`（`get_providers()` 只有
+`CPUExecutionProvider`），整图一个分区，不存在切分。若换装
+`onnxruntime-gpu` 并启用 CUDA EP：fp32 主干算子（MatMul/Gemm、Add、Mul
+等）全部有 CUDA kernel；但导出图中大量的 shape 计算小算子（Shape、
+Gather、Unsqueeze、Concat 的 int64 路径，本次实测 Top-15 算子中占了
+相当比例）会回退 CPU，形成"GPU 主干 + CPU 碎算子"交替的多分区结构，
+这也是多数 Transformer 直接导出后在 ORT-GPU 上的典型形态。
+
 ## 3. 动态轴与形状
 
 导出时用符号维度（如 `batch_size`、`sequence_length`）替代固定整数，
