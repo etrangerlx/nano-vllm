@@ -6,6 +6,7 @@ import torch.nn as nn
 from transformers import PretrainedConfig
 
 from vllm.config import ModelConfig
+from vllm.utils import get_device
 from vllm.model_executor.models import (GPT2LMHeadModel, GPTNeoXForCausalLM,
                                         LlamaForCausalLM, OPTForCausalLM)
 from vllm.model_executor.weight_utils import initialize_dummy_weights
@@ -37,8 +38,9 @@ def get_model(model_config: ModelConfig) -> nn.Module:
     # Create a model instance.
     # The weights will be initialized as empty tensors.
     model = model_class(model_config.hf_config)
+    device = get_device()
     if model_config.use_dummy_weights:
-        model = model.cuda()
+        model = model.to(device)
         # NOTE(woosuk): For accurate performance evaluation, we assign
         # random values to the weights.
         initialize_dummy_weights(model)
@@ -47,5 +49,5 @@ def get_model(model_config: ModelConfig) -> nn.Module:
         model.load_weights(
             model_config.model, model_config.download_dir,
             model_config.use_np_weights)
-        model = model.cuda()
+        model = model.to(device)
     return model.eval()

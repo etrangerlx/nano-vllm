@@ -11,7 +11,7 @@ from vllm.model_executor.parallel_utils.parallel_state import (
 from vllm.sampling_params import SamplingParams
 from vllm.sequence import SequenceData, SequenceGroupMetadata, SequenceOutputs
 from vllm.worker.cache_engine import CacheEngine
-from vllm.utils import get_gpu_memory
+from vllm.utils import get_cpu_memory, get_device, get_gpu_memory
 
 
 class Worker:
@@ -35,6 +35,7 @@ class Worker:
         self.scheduler_config = scheduler_config
         self.rank = rank
         self.distributed_init_method = distributed_init_method
+        self.device = get_device()
 
         # Initialize the distributed environment.
         _init_distributed_environment(parallel_config, rank,
@@ -66,8 +67,9 @@ class Worker:
     ) -> Tuple[int, int]:
         # Profile the memory usage of the model and get the maximum number of
         # cache blocks that can be allocated with the remaining free memory.
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats()
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
 
         # Profile memory usage with max_num_sequences sequences and the total
         # number of tokens equal to max_num_batched_tokens.
@@ -105,15 +107,21 @@ class Worker:
 
         # Calculate the number of blocks that can be allocated with the
         # profiled peak memory.
-        torch.cuda.synchronize()
-        peak_memory = torch.cuda.max_memory_allocated()
-        total_gpu_memory = get_gpu_memory()
         cache_block_size = CacheEngine.get_cache_block_size(
             block_size, self.model_config, self.parallel_config)
-        num_gpu_blocks = int((total_gpu_memory * gpu_memory_utilization
+        if self.device == "cuda":
+            torch.cuda.synchronize()
+            peak_memory = torch.cuda.max_memory_allocated()
+            total_memory = get_gpu_memory()
+            torch.cuda.empty_cache()
+        else:
+            # On CPU, use the total CPU memory as the memory budget.
+            # The model weights are already included in it.
+            peak_memory = 0
+            total_memory = get_cpu_memory()
+        num_gpu_blocks = int((total_memory * gpu_memory_utilization
                               - peak_memory) // cache_block_size)
         num_cpu_blocks = int(cpu_swap_space // cache_block_size)
-        torch.cuda.empty_cache()
 
         # Reset the seed to ensure that the random state is not affected by
         # the model initialization and profiling.
@@ -215,14 +223,19 @@ class Worker:
         input_positions = _pad_to_alignment(input_positions, multiple_of=8)
 
         # Convert to tensors.
-        tokens_tensor = torch.cuda.LongTensor(input_tokens)
-        positions_tensor = torch.cuda.LongTensor(input_positions)
-        slot_mapping_tensor = torch.cuda.IntTensor(slot_mapping)
-        context_lens_tensor = torch.cuda.IntTensor(context_lens)
+        tokens_tensor = torch.tensor(
+            input_tokens, dtype=torch.long, device=self.device)
+        positions_tensor = torch.tensor(
+            input_positions, dtype=torch.long, device=self.device)
+        slot_mapping_tensor = torch.tensor(
+            slot_mapping, dtype=torch.int, device=self.device)
+        context_lens_tensor = torch.tensor(
+            context_lens, dtype=torch.int, device=self.device)
         padded_block_tables = [
             _pad_to_max(block_table, max_num_blocks_per_seq)
             for block_table in generation_block_tables]
-        block_tables_tensor = torch.cuda.IntTensor(padded_block_tables)
+        block_tables_tensor = torch.tensor(
+            padded_block_tables, dtype=torch.int, device=self.device)
 
         seq_data: Dict[int, SequenceData] = {}
         for seq_group_metadata in seq_group_metadata_list:
@@ -292,14 +305,16 @@ def _init_distributed_environment(
     distributed_init_method: str,
 ) -> None:
     """Initialize the distributed environment."""
+    backend = "gloo" if get_device() == "cpu" else "nccl"
     torch.distributed.init_process_group(
-        backend="nccl",
+        backend=backend,
         world_size=parallel_config.world_size,
         rank=rank,
         init_method=distributed_init_method,
     )
     # A small all_reduce for warmup.
-    torch.distributed.all_reduce(torch.zeros(1).cuda())
+    torch.distributed.all_reduce(
+        torch.zeros(1, device=get_device()))
     initialize_model_parallel(parallel_config.tensor_parallel_size,
                               parallel_config.pipeline_parallel_size)
 

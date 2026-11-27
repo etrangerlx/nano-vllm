@@ -4,7 +4,7 @@ import torch
 from transformers import AutoConfig, PretrainedConfig
 
 from vllm.logger import init_logger
-from vllm.utils import get_cpu_memory
+from vllm.utils import get_cpu_memory, get_device
 
 logger = init_logger(__name__)
 
@@ -224,7 +224,7 @@ def _get_and_verify_dtype(
             logger.warn(f"Casting {config_dtype} to {torch_dtype}.")
 
     # Check if the GPU supports the dtype.
-    if torch_dtype == torch.bfloat16:
+    if torch_dtype == torch.bfloat16 and get_device() == "cuda":
         compute_capability = torch.cuda.get_device_capability()
         if compute_capability[0] < 8:
             gpu_name = torch.cuda.get_device_name()

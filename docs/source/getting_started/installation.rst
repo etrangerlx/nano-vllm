@@ -55,3 +55,9 @@ You can also build and install vLLM from source:
     $ git clone https://github.com/vllm-project/vllm.git
     $ cd vllm
     $ pip install -e .  # This may take 5-10 minutes.
+
+By default, vLLM is built for CUDA GPUs. To build for a different target
+device, set the :code:`VLLM_TARGET_DEVICE` environment variable (e.g.,
+:code:`VLLM_TARGET_DEVICE=cpu` for a CPU-only build without a GPU or the
+CUDA toolkit). See :ref:`Build and Test <build_and_test>` for the full list
+of build options and how to run the test suites.

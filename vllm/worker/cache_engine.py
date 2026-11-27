@@ -1,10 +1,12 @@
 """CacheEngine class for managing the KV cache."""
+import contextlib
 from typing import Dict, List, Tuple
 
 import torch
 
 from vllm import cache_ops
 from vllm.config import CacheConfig, ModelConfig, ParallelConfig
+from vllm.utils import get_device
 
 KVCache = Tuple[torch.Tensor, torch.Tensor]
 
@@ -35,16 +37,22 @@ class CacheEngine:
         self.block_size = cache_config.block_size
         self.num_gpu_blocks = cache_config.num_gpu_blocks
         self.num_cpu_blocks = cache_config.num_cpu_blocks
+        self.device = get_device()
 
         # Initialize the cache.
         self.gpu_cache = self.allocate_gpu_cache()
         self.cpu_cache = self.allocate_cpu_cache()
 
-        # Initialize the stream for caching operations.
-        self.cache_stream = torch.cuda.Stream()
-        assert self.cache_stream != torch.cuda.current_stream()
-        # Initialize the events for stream synchronization.
-        self.events = [torch.cuda.Event() for _ in range(self.num_layers)]
+        if self.device == "cuda":
+            # Initialize the stream for caching operations.
+            self.cache_stream = torch.cuda.Stream()
+            assert self.cache_stream != torch.cuda.current_stream()
+            # Initialize the events for stream synchronization.
+            self.events = [torch.cuda.Event() for _ in range(self.num_layers)]
+        else:
+            # On CPU, cache operations are synchronous.
+            self.cache_stream = None
+            self.events = None
 
     def get_key_block_shape(self) -> Tuple[int, int, int, int]:
         element_size = torch.tensor([], dtype=self.dtype).element_size()
@@ -71,12 +79,12 @@ class CacheEngine:
             key_blocks = torch.empty(
                 size=(self.num_gpu_blocks, *key_block_shape),
                 dtype=self.dtype,
-                device="cuda",
+                device=self.device,
             )
             value_blocks = torch.empty(
                 size=(self.num_gpu_blocks, *value_block_shape),
                 dtype=self.dtype,
-                device="cuda",
+                device=self.device,
             )
             gpu_cache.append((key_blocks, value_blocks))
         return gpu_cache
@@ -89,12 +97,12 @@ class CacheEngine:
             key_blocks = torch.empty(
                 size=(self.num_cpu_blocks, *key_block_shape),
                 dtype=self.dtype,
-                pin_memory=True,
+                pin_memory=(self.device == "cuda"),
             )
             value_blocks = torch.empty(
                 size=(self.num_cpu_blocks, *value_block_shape),
                 dtype=self.dtype,
-                pin_memory=True,
+                pin_memory=(self.device == "cuda"),
             )
             cpu_cache.append((key_blocks, value_blocks))
         return cpu_cache
@@ -105,7 +113,11 @@ class CacheEngine:
         dst: List[KVCache],
         src_to_dst: Dict[int, int],
     ) -> None:
-        with torch.cuda.stream(self.cache_stream):
+        if self.device == "cuda":
+            stream_ctx = torch.cuda.stream(self.cache_stream)
+        else:
+            stream_ctx = contextlib.nullcontext()
+        with stream_ctx:
             for i in range(self.num_layers):
                 src_key_cache, src_value_cache = src[i]
                 dst_key_cache, dst_value_cache = dst[i]
@@ -115,8 +127,9 @@ class CacheEngine:
                 # Copy the value blocks.
                 cache_ops.swap_blocks(
                     src_value_cache, dst_value_cache, src_to_dst)
-                event = self.events[i]
-                event.record(stream=self.cache_stream)
+                if self.device == "cuda":
+                    event = self.events[i]
+                    event.record(stream=self.cache_stream)
 
     def swap_in(self, src_to_dst: Dict[int, int]) -> None:
         self._swap(self.cpu_cache, self.gpu_cache, src_to_dst)

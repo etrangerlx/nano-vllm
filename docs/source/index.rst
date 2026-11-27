@@ -52,6 +52,7 @@ Documentation
 
    getting_started/installation
    getting_started/quickstart
+   getting_started/build_and_test
 
 .. toctree::
    :maxdepth: 1

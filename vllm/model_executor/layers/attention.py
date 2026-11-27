@@ -1,5 +1,5 @@
 """Multi-head attention."""
-from typing import Optional
+from typing import List, Optional
 
 import torch
 import torch.nn as nn
@@ -9,6 +9,7 @@ from vllm import attention_ops
 from vllm import cache_ops
 from vllm import pos_encoding_ops
 from vllm.model_executor.input_metadata import InputMetadata
+from vllm.utils import get_device
 
 _SUPPORTED_HEAD_SIZES = [64, 80, 96, 128]
 
@@ -59,7 +60,29 @@ class PagedAttention(nn.Module):
         key: torch.Tensor,                      # [num_prompt_tokens, num_heads, head_size]
         value: torch.Tensor,                    # [num_prompt_tokens, num_heads, head_size]
         attn_bias: xops.AttentionBias,
+        prompt_lens: List[int],
     ) -> torch.Tensor:
+        if get_device() == "cpu":
+            # CPU fallback: plain causal attention per prompt, computed with
+            # native torch ops (xformers has no CPU kernel for this).
+            start = 0
+            for prompt_len in prompt_lens:
+                q_seg = query[start:start + prompt_len].transpose(0, 1)
+                k_seg = key[start:start + prompt_len].transpose(0, 1)
+                v_seg = value[start:start + prompt_len].transpose(0, 1)
+                scores = torch.bmm(q_seg, k_seg.transpose(1, 2)) * self.scale
+                causal_mask = torch.triu(
+                    torch.ones(
+                        prompt_len, prompt_len,
+                        dtype=torch.bool, device=scores.device),
+                    diagonal=1,
+                )
+                scores.masked_fill_(causal_mask, float("-inf"))
+                probs = torch.softmax(scores, dim=-1)
+                out = torch.bmm(probs, v_seg)
+                output[start:start + prompt_len].copy_(out.transpose(0, 1))
+                start += prompt_len
+            return output
         # TODO(woosuk): The unsqueeze op may incur some CPU overhead. Optimize.
         out = xops.memory_efficient_attention_forward(
             query.unsqueeze(0),
@@ -125,6 +148,7 @@ class PagedAttention(nn.Module):
                 key[:num_prompt_tokens],
                 value[:num_prompt_tokens],
                 input_metadata.attn_bias,
+                input_metadata.prompt_lens,
             )
 
         # Wait until the cache op is done.

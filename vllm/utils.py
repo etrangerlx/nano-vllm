@@ -1,4 +1,5 @@
 import enum
+import os
 import uuid
 
 import psutil
@@ -8,6 +9,19 @@ import torch
 class Device(enum.Enum):
     GPU = enum.auto()
     CPU = enum.auto()
+
+
+def get_device() -> str:
+    """Returns the target device ("cuda" or "cpu") of the engine.
+
+    Follows the same isolation style as the build-time VLLM_TARGET_DEVICE
+    flag: VLLM_DEVICE takes precedence, then VLLM_TARGET_DEVICE (so a CPU
+    build defaults to CPU at runtime), and the default is "cuda".
+    """
+    return os.environ.get(
+        "VLLM_DEVICE",
+        os.environ.get("VLLM_TARGET_DEVICE", "cuda"),
+    ).lower()
 
 
 class Counter:
