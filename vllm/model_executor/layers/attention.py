@@ -1,15 +1,19 @@
 """Multi-head attention."""
-from typing import List, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, List, Optional
 
 import torch
 import torch.nn as nn
-from xformers import ops as xops
 
 from vllm import attention_ops
 from vllm import cache_ops
 from vllm import pos_encoding_ops
 from vllm.model_executor.input_metadata import InputMetadata
 from vllm.utils import get_device
+
+if TYPE_CHECKING:
+    from xformers import ops as xops
 
 _SUPPORTED_HEAD_SIZES = [64, 80, 96, 128]
 
@@ -47,7 +51,7 @@ class PagedAttention(nn.Module):
         self.num_heads = num_heads
         self.head_size = head_size
         self.scale = float(scale)
-        self.attn_op = xops.fmha.cutlass.FwOp()
+        self.attn_op: Optional[xops.fmha.cutlass.FwOp] = None
 
         if self.head_size not in _SUPPORTED_HEAD_SIZES:
             raise ValueError(f"head_size ({self.head_size}) is not supported. "
@@ -59,7 +63,7 @@ class PagedAttention(nn.Module):
         query: torch.Tensor,                    # [num_prompt_tokens, num_heads, head_size]
         key: torch.Tensor,                      # [num_prompt_tokens, num_heads, head_size]
         value: torch.Tensor,                    # [num_prompt_tokens, num_heads, head_size]
-        attn_bias: xops.AttentionBias,
+        attn_bias: Optional[xops.AttentionBias],
         prompt_lens: List[int],
     ) -> torch.Tensor:
         if get_device() == "cpu":
@@ -84,6 +88,12 @@ class PagedAttention(nn.Module):
                 start += prompt_len
             return output
         # TODO(woosuk): The unsqueeze op may incur some CPU overhead. Optimize.
+        if attn_bias is None:
+            raise RuntimeError("Attention bias is required for CUDA attention.")
+        from xformers import ops as xops
+
+        if self.attn_op is None:
+            self.attn_op = xops.fmha.cutlass.FwOp()
         out = xops.memory_efficient_attention_forward(
             query.unsqueeze(0),
             key.unsqueeze(0),

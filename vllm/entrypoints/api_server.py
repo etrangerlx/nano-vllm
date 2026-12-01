@@ -1,7 +1,19 @@
 import argparse
 import json
+import sys
 import time
 from typing import AsyncGenerator, Optional
+
+if __name__ == "__main__" and any(
+    arg in ("-h", "--help") for arg in sys.argv[1:]
+):
+    from vllm.engine.arg_utils import AsyncEngineArgs
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", type=str, default="localhost")
+    parser.add_argument("--port", type=int, default=8000)
+    AsyncEngineArgs.add_cli_args(parser)
+    parser.parse_args()
 
 import psutil
 from fastapi import BackgroundTasks, FastAPI, Request

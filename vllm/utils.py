@@ -14,14 +14,18 @@ class Device(enum.Enum):
 def get_device() -> str:
     """Returns the target device ("cuda" or "cpu") of the engine.
 
-    Follows the same isolation style as the build-time VLLM_TARGET_DEVICE
-    flag: VLLM_DEVICE takes precedence, then VLLM_TARGET_DEVICE (so a CPU
-    build defaults to CPU at runtime), and the default is "cuda".
+    VLLM_DEVICE takes precedence, then VLLM_TARGET_DEVICE or its
+    LLM_TARGET_DEVICE alias. Without an explicit target, use CPU for a
+    CPU-only PyTorch build and CUDA otherwise.
     """
-    return os.environ.get(
-        "VLLM_DEVICE",
-        os.environ.get("VLLM_TARGET_DEVICE", "cuda"),
-    ).lower()
+    target_device = os.environ.get("VLLM_DEVICE")
+    if target_device is None:
+        target_device = os.environ.get(
+            "VLLM_TARGET_DEVICE", os.environ.get("LLM_TARGET_DEVICE")
+        )
+    if target_device is None:
+        target_device = "cuda" if torch.version.cuda is not None else "cpu"
+    return target_device.lower()
 
 
 class Counter:

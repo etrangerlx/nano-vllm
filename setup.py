@@ -12,15 +12,17 @@ from torch.utils.cpp_extension import BuildExtension, CUDAExtension, CppExtensio
 ROOT_DIR = os.path.dirname(__file__)
 
 # Compiler flags.
-CXX_FLAGS = ["-g", "-O2", "-std=c++17"]
+CXX_FLAGS = ["-g", "-O2", "-std=c++20"]
 # TODO(woosuk): Should we use -O3?
-NVCC_FLAGS = ["-O2", "-std=c++17"]
+NVCC_FLAGS = ["-O2", "-std=c++20"]
 
 ABI = 1 if torch._C._GLIBCXX_USE_CXX11_ABI else 0
 CXX_FLAGS += [f"-D_GLIBCXX_USE_CXX11_ABI={ABI}"]
 NVCC_FLAGS += [f"-D_GLIBCXX_USE_CXX11_ABI={ABI}"]
 
-target_device = os.environ.get("VLLM_TARGET_DEVICE", "cuda").lower()
+target_device = os.environ.get(
+    "VLLM_TARGET_DEVICE", os.environ.get("LLM_TARGET_DEVICE", "cuda")
+).lower()
 
 if target_device == "cpu":
     CXX_FLAGS += ["-DVLLM_CPU_OPS", "-fopenmp"]

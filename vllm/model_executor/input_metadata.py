@@ -1,10 +1,14 @@
-from typing import Dict, List, Tuple
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import torch
-from xformers.ops.fmha.attn_bias import BlockDiagonalCausalMask
 
 from vllm.sampling_params import SamplingParams
 from vllm.sequence import SequenceData
+
+if TYPE_CHECKING:
+    from xformers.ops.fmha.attn_bias import BlockDiagonalCausalMask
 
 
 class InputMetadata:
@@ -27,7 +31,11 @@ class InputMetadata:
         self.max_context_len = max_context_len
         self.block_tables = block_tables
 
-        self.attn_bias = BlockDiagonalCausalMask.from_seqlens(prompt_lens)
+        self.attn_bias: Optional[BlockDiagonalCausalMask] = None
+        if context_lens.device.type == "cuda" and prompt_lens:
+            from xformers.ops.fmha.attn_bias import BlockDiagonalCausalMask
+
+            self.attn_bias = BlockDiagonalCausalMask.from_seqlens(prompt_lens)
         self.num_prompts = len(prompt_lens)
         self.num_prompt_tokens = sum(prompt_lens)
         self.num_generation_tokens = context_lens.shape[0]
