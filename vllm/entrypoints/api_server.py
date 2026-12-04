@@ -103,6 +103,7 @@ async def generate(request: Request) -> Response:
     request_dict = await request.json()
     prompt = request_dict.pop("prompt")
     stream = request_dict.pop("stream", False)
+    request_dict.pop("model", None)
     sampling_params = SamplingParams(**request_dict)
     request_id = random_uuid()
     results_generator = engine.generate(prompt, sampling_params, request_id)
